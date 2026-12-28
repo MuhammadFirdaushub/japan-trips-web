@@ -3,7 +3,7 @@
 //   trip.m / stop.m  when each field was last edited      photo.m  when it was moved to its present stop
 //   trip.gone        photos taken out, and when           photo.k  when a person chose to keep it after the other took it out
 if (typeof module !== 'undefined') Object.assign(globalThis, require('./core.js'));
-const FIELDS = { note: ['note'], by: ['by'], place: ['name', 'ja', 'la', 'lo', 'set', 'guess'] };
+const FIELDS = { note: ['note'], by: ['by'], rail: ['rail'], road: ['road'], rec: ['rec'], place: ['name', 'ja', 'la', 'lo', 'set', 'guess'] };
 const same = (a, b, keys) => keys.every(k => (a[k] || '') === (b[k] || ''));
 const homes = t => new Map(t.stops.flatMap(s => s.photos.map(p => [p.f, s.id])));
 /** Compare an edited trip with how it was, and stamp whatever changed. */
@@ -60,7 +60,7 @@ function clean(t) {
   if (!t || typeof t !== 'object' || !ID.test(t.id) || !Array.isArray(t.stops)) return null;
   const at = o => num(o.la) && num(o.lo) && Math.abs(o.la) <= 90 && Math.abs(o.lo) <= 180 ? { la: o.la, lo: o.lo } : {};
   const stops = t.stops.slice(0, 1000).filter(s => s && ID.test(s.id) && !ids.has(s.id) && ids.add(s.id) && Array.isArray(s.photos)).map(s => ({
-    id: s.id, name: str(s.name, 80), ja: str(s.ja, 80), note: str(s.note, 1000), by: /^[a-z]{0,12}$/.test(s.by) ? s.by : '', ...at(s), set: s.set ? 1 : 0, guess: s.guess ? 1 : 0, m: times(s.m, k => k in FIELDS),
+    id: s.id, name: str(s.name, 80), ja: str(s.ja, 80), note: str(s.note, 1000), by: /^[a-z]{0,12}$/.test(s.by) ? s.by : '', ...(/^\d[\d,]{0,300}$/.test(s.rail) ? { rail: s.rail } : {}), ...(/^[cfb]\|[?-~]{4,8000}$/.test(s.road) ? { road: s.road } : {}), ...(/^r\|[?-~]{4,8000}$/.test(s.rec) ? { rec: s.rec } : {}), ...at(s), set: s.set ? 1 : 0, guess: s.guess ? 1 : 0, m: times(s.m, k => k in FIELDS),
     photos: s.photos.filter(p => p && F.test(p.f) && !seen.has(p.f) && num(p.t) && Math.abs(p.t) < 4e12 && seen.add(p.f)).map(p => ({ f: p.f, t: p.t, r: num(p.r) && p.r > .05 && p.r < 20 ? p.r : 1, ...at(p), ...(p.src === 'timeline' ? { src: p.src } : {}), ...(num(p.m) ? { m: p.m } : {}), ...(num(p.k) ? { k: p.k } : {}), ...(num(p.i) ? { i: p.i } : {}) })),
   })).filter(s => s.photos.length).sort((a, b) => t0(a) - t0(b));
   const o = { id: t.id, name: str(t.name, 60) || 'Trip', stops, m: times(t.m, k => k === 'name' || k === 'cover'), gone: times(t.gone, k => F.test(k)) };

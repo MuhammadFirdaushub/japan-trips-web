@@ -61,11 +61,45 @@ function aim() {
   const w = world.w, h = world.h; if (open) { const q = open.stops.filter(placed).map(s => [X(s.lo), Y(s.la)]); if (!q.length) return { cx: X(137.5), cy: Y(37.5) + .3 * h * 15000 / w, u: 15000 / w }; const v = fit(q, w, h * .4, 60, 66, 2.2); v.cy += (h / 2 - h * .2 - 14) * v.u; return v; }
   const foot = $('.home', ui)?.offsetHeight || 230, H = h - foot; const far = Math.min(30, ...D.trips.flatMap(t => t.stops.filter(placed).map(s => s.la))), lo = far < 30 ? far - 1 : 30.2, tall = (45.6 - lo) * 1000, west = far < 27 ? 123.5 : far < 30 ? 126.5 : 128.7; const u = Math.max((X(146.3) - X(west)) / w, tall / Math.max(120, H - 80)); return { u, cx: X((146.3 + west) / 2), cy: Y((45.6 + lo) / 2) + (h / 2 - H / 2 - 24) * u };
 }
+/** Trace a trip's way on the map: real routes where they are known, straight lines where not. */
+const thinned = new WeakMap();
+function tripLine(c, t, px, u) {
+  const e = 2 ** Math.floor(Math.log2(u)) * .7; let last = null; c.beginPath();
+  t.stops.forEach((s, j) => {
+    if (!placed(s)) return; const a = t.stops[j - 1], l = last && last === a && legKnown(a, s); last = s;
+    if (l && l.pts) { let m = thinned.get(l); if (!m) thinned.set(l, m = {}); (m[e] ||= thin(l.pts.map(q => [X(q[1]), Y(q[0])]), e)).forEach(q => c.lineTo(...px(...q))); } else c.lineTo(...px(X(s.lo), Y(s.la)));
+  });
+}
+/** Work out routes a little at a time, so the screen never freezes. */
+let warming; function warm() {
+  clearTimeout(warming); const todo = [...(open ? [open] : []), ...D.trips].flatMap(t => t.stops.map((s, j) => [t.stops[j - 1], s]).slice(1)).filter(([a, b]) => !legKnown(a, b)); let did = false;
+  const step = () => { const end = performance.now() + 12; while (todo.length && performance.now() < end) { leg(...todo.shift()); did = true; } if (todo.length) { warming = setTimeout(step, 8); if (!open) return; } if (did && !world.busy) world.paint(); legUi(); }; warming = setTimeout(step, 30);
+}
+const roundKm = k => (k < 10 ? k.toFixed(1) : Math.round(k)) + ' km';
+function legText(l) { const p = []; if (l.by) p.push(WAYS[l.by] || ''); if (l.lines) p.push(l.lines.length > 1 ? 'mostly ' + l.main : l.main); if (l.src === 'rec') p.push('as recorded'); p.push(roundKm(l.km)); return p.filter(Boolean).join(', '); }
+const OSM = 'Roads © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Fix the map</a>';
+function legUi() {
+  if (!open) return; $$('.leg', ui).forEach(e => { const j = +e.dataset.j, a = open.stops[j - 1], b = open.stops[j], l = a && placed(a) && placed(b) && legKnown(a, b); e.textContent = l ? legText(l) : ''; });
+  const box = $('.roads', ui); if (!box || open.stops.some((s, j) => j && !legKnown(open.stops[j - 1], s))) return; const n = roadsToFind(open).length, has = legsOf(open).some(l => l && l.src === 'road');
+  box.innerHTML = (n ? (Phone.web ? '' : '<button class="btn w" data-do="roads">Find roads</button>') + `<p class="hint sync">${n} ${plural(n, 'leg')} by road or on foot still ${n > 1 ? 'use' : 'uses'} a simple curve.${Phone.web ? ' Your partner’s Android app can find the roads.' : ''}</p>` : '') + (has ? `<p class="hint sync">${OSM}</p>` : '');
+}
+function findRoads(t) {
+  const q = roadsToFind(t), n = q.length; if (!n) return;
+  ask('Find roads for this trip?', `This goes online. It sends the start and end of ${n} ${plural(n, 'leg')}, rounded to about 100 metres, to the free OpenStreetMap route service (routing.openstreetmap.de), which keeps a log. Your photos, notes, names and dates are never sent.`, [['Find roads', () => {
+    const got = [], s = show('dlg', `<div class="sheet" role="status"><h2>Finding roads</h2><p>0 of ${n}</p><div class="prog"><i></i></div><button class="btn w">Stop</button></div>`, () => Phone.stopRoads()); $('button', s.e).onclick = () => Phone.stopRoads();
+    heard.road = ([i, a]) => { got.push([q[i], a]); $('p', s.e).textContent = `${got.length} of ${n}`; $('.prog i', s.e).style.width = got.length / n * 100 + '%'; };
+    heard.roadsDone = why => {
+      drop(s); const now = D.trips.find(x => x.id === t.id); if (!now) return; const old = JSON.parse(JSON.stringify(now)); let k = 0; for (const [w, a] of got) try { if (takeRoad(now, w, JSON.parse(a))) k++; } catch { /* no use */ }
+      if (k) { stamp(old, now, Date.now()); save(); legsOf(now); } refresh(); if (why) ask(k ? `Found ${k} of ${n} roads` : 'No roads found yet', why, [['OK', null, '']]); else toast(k === n ? `Found ${k === 1 ? 'the road' : `${k} roads`}.` : `Found ${k} of ${n} roads. The others keep the simple curve.`);
+    };
+    Phone.findRoads(JSON.stringify(q.map(x => [x.m, x.a, x.b])));
+  }, 'c'], ['Cancel']]);
+}
 function paintWorld(c, w, h, v) {
   const px = toPx(v, w, h); drawMap(c, w, h, v, { tint: tintNow }); c.save(); c.lineCap = c.lineJoin = 'round';
   if (open) {
     const P = open.stops.map(s => placed(s) ? px(X(s.lo), Y(s.la)) : null), S = spread(P, 44), col = colorOf(open)[0]; if (v.u < 12) drawLabels(c, w, h, v, S.concat(P));
-    const L = P.filter(Boolean); poly(c, L); c.strokeStyle = col; c.lineWidth = 3; c.stroke();
+    tripLine(c, open, px, v.u); c.strokeStyle = col; c.lineWidth = 3; c.stroke();
     P.forEach((p, i) => { if (!p) return; if (Math.hypot(p[0] - S[i][0], p[1] - S[i][1]) > 6) { poly(c, [p, S[i]]); c.strokeStyle = INK; c.lineWidth = 1; c.stroke(); } c.beginPath(); c.arc(p[0], p[1], 4, 0, 7); c.fillStyle = '#fff'; c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); const b = $(`.pin[data-j="${i}"]`, ui); if (b) { b.style.left = S[i][0] + 'px'; b.style.top = S[i][1] + 'px'; b.style.display = S[i][1] > h * .4 - 10 ? 'none' : ''; } });
   } else {
     const all = latest().map(t => ({ t, p: t.stops.filter(placed).map(s => px(X(s.lo), Y(s.la))) })).filter(q => q.p.length), dots = all.flatMap(q => q.p), used = [], bottom = h - ($('.home', ui)?.offsetHeight || 0) - 6;
@@ -74,7 +108,7 @@ function paintWorld(c, w, h, v) {
       const m = [0, 1].map(i => q.p.reduce((a, p) => a + p[i], 0) / q.p.length), bw = e.offsetWidth || 120, bh = e.offsetHeight || 46; let best = null;
       for (const r of [52, 84, 120, 165]) for (let a = 0; a < 12; a++) { const x = clamp(m[0] + Math.cos(a * .5236) * (r + bw * .35), bw / 2 + 6, w - bw / 2 - 6), y = m[1] + Math.sin(a * .5236) * r; if (y - bh / 2 < 6 || y + bh / 2 > bottom) continue; const R = [x - bw / 2 - 4, y - bh / 2 - 4, x + bw / 2 + 4, y + bh / 2 + 4]; const hit = used.reduce((n, o) => n + Math.max(0, Math.min(R[2], o[2]) - Math.max(R[0], o[0])) * Math.max(0, Math.min(R[3], o[3]) - Math.max(R[1], o[1])), 0), cov = dots.filter(d => d[0] > R[0] && d[0] < R[2] && d[1] > R[1] && d[1] < R[3]).length; const cost = hit * 5 + cov * 900 + Math.hypot(x - m[0], y - m[1]); if (!best || cost < best[0]) best = [cost, x, y, R, hit]; }
       if (!best || best[4] > 200 || m[0] < 0 || m[0] > w || m[1] > bottom || m[1] < 0) { e.style.display = 'none'; return; } used.push(best[3]); e.style.display = ''; e.style.left = best[1] + 'px'; e.style.top = best[2] + 'px'; poly(c, [m, [best[1], best[2]]]); c.strokeStyle = INK; c.lineWidth = 1; c.stroke(); });
-    for (const { t, p } of all.reverse()) { const col = colorOf(t)[0]; c.strokeStyle = col; c.lineWidth = 3; poly(c, p); c.stroke(); for (const q of p) { c.beginPath(); c.arc(q[0], q[1], 3.5, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 2.5; c.stroke(); } }
+    for (const { t, p } of all.reverse()) { const col = colorOf(t)[0]; c.strokeStyle = col; c.lineWidth = 3; tripLine(c, t, px, v.u); c.stroke(); for (const q of p) { c.beginPath(); c.arc(q[0], q[1], 3.5, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 2.5; c.stroke(); } }
   }
   c.restore();
 }
@@ -89,17 +123,17 @@ function home() {
 function tripUi(t) {
   let d = '', n = 0; ui.innerHTML = t.stops.map((s, j) => placed(s) ? `<button class="pin" style="${vars(t)}" data-j="${j}" data-do="pin" aria-label="${esc(s.name)}">${j + 1}</button>` : '').join('')
     + `<button class="round back" data-do="back">All trips</button><div class="story" style="${vars(t)}"><div class="hd"><h2>${esc(t.name)}</h2><p>${niceRange(...span(t))}, ${t.stops.length} ${plural(t.stops.length, 'stop')}</p>${t.stops.length ? '<button class="btn c" data-do="play"><i class="tri"></i>Play the journey</button>' : ''}</div>`
-    + t.stops.map((s, j) => { const q = dayOf(t0(s)), h = q !== d ? (d = q, `<div class="day">Day ${++n}, ${niceDay(q)}</div>`) : ''; const k = s.photos.length; return h + `<div class="stop"><span class="num">${j + 1}</span><h3>${esc(s.name) || 'Place not set'}</h3>${s.ja ? `<p class="ja" lang="ja">${esc(s.ja)}</p>` : ''}${s.note ? `<p class="note">${esc(s.note)}</p>` : ''}<div class="phs n${k}">${s.photos.map((p, i) => `<button class="ph" data-j="${j}" data-p="${i}" data-do="photo" aria-label="Open photo ${i + 1}"><img loading="lazy" src="${i && k > 2 ? 't' : 'p'}/${p.f}" alt=""></button>`).join('')}</div></div>`; }).join('')
-    + `<div class="tail">${t.stops.length ? '<button class="btn w" data-do="film">Save as video</button>' : ''}<button class="btn w" data-do="edit">Edit trip</button>${t.stops.length ? `<button class="btn w" data-do="send">${t.share ? 'Send to your partner' : 'Share with your partner'}</button>${t.share ? `<p class="hint sync">${unsent(t) ? 'You have changes your partner hasn’t got yet.' : 'You haven’t changed anything since you last sent or opened it.'}</p>` : ''}` : ''}</div></div>`;
+    + t.stops.map((s, j) => { const q = dayOf(t0(s)), h = q !== d ? (d = q, `<div class="day">Day ${++n}, ${niceDay(q)}</div>`) : ''; const k = s.photos.length; return h + `<div class="stop"><span class="num">${j + 1}</span>${j ? `<p class="leg" data-j="${j}"></p>` : ''}<h3>${esc(s.name) || 'Place not set'}</h3>${s.ja ? `<p class="ja" lang="ja">${esc(s.ja)}</p>` : ''}${s.note ? `<p class="note">${esc(s.note)}</p>` : ''}<div class="phs n${k}">${s.photos.map((p, i) => `<button class="ph" data-j="${j}" data-p="${i}" data-do="photo" aria-label="Open photo ${i + 1}"><img loading="lazy" src="${i && k > 2 ? 't' : 'p'}/${p.f}" alt=""></button>`).join('')}</div></div>`; }).join('')
+    + `<div class="tail"><div class="roads"></div>${t.stops.length ? '<button class="btn w" data-do="film">Save as video</button>' : ''}<button class="btn w" data-do="edit">Edit trip</button>${t.stops.length ? `<button class="btn w" data-do="send">${t.share ? 'Send to your partner' : 'Share with your partner'}</button>${t.share ? `<p class="hint sync">${unsent(t) ? 'You have changes your partner hasn’t got yet.' : 'You haven’t changed anything since you last sent or opened it.'}</p>` : ''}` : ''}</div></div>`;
   const st = $('.story', ui); st.addEventListener('scroll', () => { let k = 0; const m = st.scrollTop + st.clientHeight * .45; $$('.stop', st).forEach((e, j) => { if (e.offsetTop < m) k = j; }); if (k !== act) { act = k; mark(); } }, { passive: true }); act = 0; mark(); tintNow = tints(t);
 }
 const mark = () => $$('.pin', ui).forEach(p => p.classList.toggle('act', +p.dataset.j === act));
-function openTrip(t, still) { open = t; t ? tripUi(t) : home(); world.go(aim(), still ? 0 : 750); }
+function openTrip(t, still) { open = t; t ? tripUi(t) : home(); world.go(aim(), still ? 0 : 750); legUi(); warm(); }
 function refresh() { if (open && !D.trips.includes(open)) open = null; openTrip(open, true); }
 function tapped(e) {
   const b = e.target.closest('[data-do]'); if (!b) return; const w = b.dataset.do;
   if (w === 'trip') openTrip(D.trips.find(t => t.id === b.dataset.id)); else if (w === 'back') openTrip(null); else if (w === 'menu') menu(); else if (w === 'new') newTrip(); else if (w === 'open') openFile(); else if (w === 'play') play(open);
-  else if (w === 'playlast') { const t = latest().find(q => q.stops.length); if (t) { openTrip(t, true); play(t); } } else if (w === 'edit') edit(open); else if (w === 'send') send(open); else if (w === 'film') film(open);
+  else if (w === 'playlast') { const t = latest().find(q => q.stops.length); if (t) { openTrip(t, true); play(t); } } else if (w === 'edit') edit(open); else if (w === 'send') send(open); else if (w === 'film') film(open); else if (w === 'roads') findRoads(open);
   else if (w === 'pin') { const s = $$('.stop', ui)[b.dataset.j]; $('.story', ui).scrollTo({ top: s.offsetTop - 10, behavior: calm() ? 'auto' : 'smooth' }); }
   else if (w === 'photo') { const s = open.stops[b.dataset.j], x = show('box', `<div class="roll">${s.photos.map(p => `<img loading="lazy" src="p/${p.f}" alt="">`).join('')}</div><p>${esc([s.name, s.note].filter(Boolean).join('. '))}</p><button class="round">Close</button>`); const r = $('.roll', x.e); r.scrollLeft = b.dataset.p * r.clientWidth; $('.round', x.e).onclick = () => drop(x); }
 }
@@ -159,7 +193,7 @@ function pickPhotos(trip, done) {
   const count = () => { go.disabled = !sel.size; go.textContent = sel.size ? 'Add ' + sel.size : 'Add'; };
   const load = () => {
     const a = Phone.access(); sel.clear(); count();
-    if (a.startsWith('none')) { body.innerHTML = `<h2 style="font-size:24px;margin-bottom:8px">Let the app see your photos</h2><p class="hint">It needs this to find photos from your trip and read where each one was taken. The app has no internet access, so they stay on this phone.</p><button class="btn allow">Allow photos</button><button class="btn w sets" style="margin-top:10px">Open phone settings</button>`; return; }
+    if (a.startsWith('none')) { body.innerHTML = `<h2 style="font-size:24px;margin-bottom:8px">Let the app see your photos</h2><p class="hint">It needs this to find photos from your trip and read where each one was taken. Photos stay on this phone.</p><button class="btn allow">Allow photos</button><button class="btn w sets" style="margin-top:10px">Open phone settings</button>`; return; }
     body.innerHTML = '<p class="hint">Looking for photos…</p>'; Phone.find(dayStart(trip.from), dayStart(trip.to) + DAY - 1);
   };
   heard.access = load; heard.found = d => {
@@ -202,17 +236,22 @@ function edit(src, isNew) {
   const draw = () => {
     const y = body.scrollTop, no = t.stops.filter(q => !placed(q)).length; let d = '', n = 0;
     body.innerHTML = `<label>Trip name<input data-k="name" maxlength="60" value="${esc(t.name)}" placeholder="Kyoto in autumn"></label>` + (no ? `<div class="warn"><b>${no} ${plural(no, 'stop')} ${no > 1 ? 'need' : 'needs'} a place.</b> These photos have no location saved in them. Tap each one to choose where it was.</div>` : '')
-      + t.stops.map((q, j) => { const k = dayOf(t0(q)), h = k !== d ? (d = k, `<div class="day" style="padding-left:0">Day ${++n}, ${niceDay(k)}</div>`) : ''; const tm = p => new Date(p.t + JST).toISOString().slice(11, 16), a = tm(q.photos[0]), b = tm(q.photos[q.photos.length - 1]);
-        return h + `<div class="es ${placed(q) ? '' : 'no'}" data-j="${j}"><button class="where" data-a="where"><i>${j + 1}</i><span><b>${esc(q.name) || 'Where was this?'}</b>${a === b ? a : a + ' to ' + b}${placed(q) && q.guess && !q.set ? '. <span class="chk">Placed partly by time, please check</span>' : ''}</span></button><div class="row">${q.photos.map((p, i) => `<button data-a="ph" data-p="${i}" aria-label="Photo ${i + 1} options"><img loading="lazy" src="t/${p.f}" alt=""></button>`).join('')}</div><label>Note<input data-k="note" maxlength="200" value="${esc(q.note)}" placeholder="One line to remember it by"></label>${j ? `<label>How you got here<select data-k="by">${Object.entries(WAYS).map(([k, v]) => `<option value="${k}"${k === q.by ? ' selected' : ''}>${v}</option>`).join('')}</select></label>${dayOf(t0(t.stops[j - 1])) === k ? '<button class="mini" data-a="join">Join with the stop above</button>' : ''}` : ''}</div>`; }).join('')
+      + t.stops.map((q, j) => { const l = j && placed(q) && placed(t.stops[j - 1]) ? leg(t.stops[j - 1], q) : null; const k = dayOf(t0(q)), h = k !== d ? (d = k, `<div class="day" style="padding-left:0">Day ${++n}, ${niceDay(k)}</div>`) : ''; const tm = p => new Date(p.t + JST).toISOString().slice(11, 16), a = tm(q.photos[0]), b = tm(q.photos[q.photos.length - 1]);
+        return h + `<div class="es ${placed(q) ? '' : 'no'}" data-j="${j}"><button class="where" data-a="where"><i>${j + 1}</i><span><b>${esc(q.name) || 'Where was this?'}</b>${a === b ? a : a + ' to ' + b}${placed(q) && q.guess && !q.set ? '. <span class="chk">Placed partly by time, please check</span>' : ''}</span></button><div class="row">${q.photos.map((p, i) => `<button data-a="ph" data-p="${i}" aria-label="Photo ${i + 1} options"><img loading="lazy" src="t/${p.f}" alt=""></button>`).join('')}</div><label>Note<input data-k="note" maxlength="200" value="${esc(q.note)}" placeholder="One line to remember it by"></label>${j ? `<label>How you got here<select data-k="by">${Object.entries(WAYS).map(([k, v]) => `<option value="${k}"${k === q.by ? ' selected' : ''}>${!k && l && l.guess ? 'Not set, looks like a train' : v}</option>`).join('')}</select></label>${l && l.by === 'train' && l.src === 'rail' ? `<button class="mini" data-a="rail">${esc(l.lines.length > 1 ? 'Mostly ' + l.main : l.main)}. Change route</button>` : l && l.src ? `<p class="hint" style="margin:0 0 8px;font-size:14px">${l.src === 'rec' ? 'Follows your recorded path' : 'Follows the road'}, ${roundKm(l.km)}</p>` : ''}${dayOf(t0(t.stops[j - 1])) === k ? '<button class="mini" data-a="join">Join with the stop above</button>' : ''}` : ''}</div>`; }).join('')
       + `<div style="display:grid;gap:10px;margin-top:20px"><button class="btn w" data-a="more">Add more photos</button>${t.share ? '<button class="btn w" data-a="unshare">Stop sharing this trip</button>' : ''}${isNew ? '' : '<button class="btn w" data-a="del" style="color:#b3261e">Delete trip</button>'}</div>`; body.scrollTop = y;
   };
   body.oninput = e => { const k = e.target.dataset.k; if (!k) return; const c = e.target.closest('.es'); (c ? t.stops[c.dataset.j] : t)[k] = e.target.value; };
+  body.onchange = e => { if (e.target.dataset.k === 'by') { keepDraft(); draw(); } };
   const move = (q, p, to) => { q.photos.splice(q.photos.indexOf(p), 1); if (to) { to.photos.push(p); to.photos.sort((a, b) => a.t - b.t); settle(to); } if (q.photos.length) settle(q); t.stops = t.stops.filter(x => x.photos.length); };
   s.e.onclick = e => {
     const b = e.target.closest('button'); if (!b) return; if (b.matches('.no')) return quit();
-    if (b.matches('.go')) { const sp = span(t); [t.from, t.to] = sp; t.stops.forEach(q => { q.note = q.note.trim(); }); t.name = t.name.trim() || autoName(t); if (!t.stops.length) return toast('Add at least one photo first.'); const i = D.trips.findIndex(q => q.id === t.id); stamp(D.trips[i] || null, t, Date.now()); if (i >= 0) D.trips[i] = t; else D.trips.push(t); open = t; return close(); }
+    if (b.matches('.go')) { const sp = span(t); [t.from, t.to] = sp; t.stops.forEach(q => { q.note = q.note.trim(); }); t.name = t.name.trim() || autoName(t); if (!t.stops.length) return toast('Add at least one photo first.'); addRecorded(t, TL); const i = D.trips.findIndex(q => q.id === t.id); stamp(D.trips[i] || null, t, Date.now()); if (i >= 0) D.trips[i] = t; else D.trips.push(t); open = t; return close(); }
     const a = b.dataset.a, j = +b.closest('.es')?.dataset.j, q = t.stops[j];
     if (a === 'where') choosePlace(t, j, r => { Object.assign(q, r, { set: 1, guess: 0 }); keepDraft(); draw(); });
+    else if (a === 'rail') {
+      const at = t.stops[j - 1], now = leg(at, q).key, l = railways(at, q, true), say = r => { const n = lineNames(r).map(x => x.replace(/^JR (?=.*Shinkansen)/, '')); return (n.length > 3 ? `${r.main} and ${n.length - 1} other lines` : n.join(', then ')) + `, ${roundKm(r.km)}`; };
+      ask('Which train?', l.length > 1 ? 'Times aren’t checked. These are the likely ways between the two stops.' : 'This is the only likely train route the app found.', [...l.map(r => [(r.key === now ? '✓ ' : '') + say(r), () => { q.by = 'train'; q.rail = r.key; keepDraft(); draw(); }]), ['Cancel', null, '']]);
+    }
     else if (a === 'join') { join(t.stops[j - 1], q); t.stops.splice(j, 1); draw(); }
     else if (a === 'more') pickPhotos(t, () => { keepDraft(); draw(); });
     else if (a === 'unshare') { delete t.share; draw(); toast('Tap Save to stop sharing. Your partner keeps the copy they have.'); }
@@ -234,7 +273,7 @@ function send(t) {
     heard.tripReady = () => ask('The trip file is ready', 'Choose LINE, or any app you both use, and send it to your partner.', [['Send', () => Phone.shareTrip(), 'c'], ['Not now']]);
     save(); Phone.sendTrip(JSON.stringify({ app: 'japan-trips', v: 1, trip: outgoing(t) }), JSON.stringify(t.stops.flatMap(s => s.photos.map(p => p.f))), fileName(t.name));
   };
-  t.share ? go() : ask('Share this trip?', 'Your partner gets their own copy of this trip only, with its photos, notes and exact places, and can edit it. You send it as a file, so it goes only where you send it.', [['Share this trip', go, 'c'], ['Cancel']]);
+  t.share ? go() : ask('Share this trip?', 'Your partner gets their own copy of this trip only, with its photos, notes, exact places and the paths between them, and can edit it. You send it as a file, so it goes only where you send it.', [['Share this trip', go, 'c'], ['Cancel']]);
 }
 function openFile() { ask('Open a trip your partner sent', Phone.web ? 'In LINE, first save the file to Files on this iPhone. Then choose it here.' : 'Choose the trip file. If they sent it on LINE, save it from the chat first.', [['Choose the file', () => Phone.openTrip(), ''], ['Cancel']]); }
 heard.opened = () => { if (draft) return toast('Save or cancel your editing, and the trip file will open next.'); while (stack.length) drop(stack[stack.length - 1]); Phone.takeOpened(); };
@@ -271,8 +310,8 @@ function menu() {
     ['Save a backup file', () => { if (!n) return toast('Add a trip first.'); heard.backedUp = k => { busy(); toast(`Backup saved with ${k} ${plural(k, 'photo')}.`); }; Phone.backup(`Japan Trips ${iso(Date.now())}.zip`); }, ''],
     ['Restore from a backup', () => { const go = () => { heard.restored = k => { D = { v: 1, trips: [], ...JSON.parse(Phone.load()) }; D.trips = D.trips.map(clean).filter(Boolean); delete D.draft; save(); open = null; refresh(); Phone.sweep(); toast(`Restored ${D.trips.length} ${plural(D.trips.length, 'trip')}.`); }; Phone.restore(); }; n ? ask('Replace the trips in this app?', `The backup will replace your ${n} current ${plural(n, 'trip')}.`, [['Choose backup file', go, 'bad'], ['Cancel']]) : go(); }],
     ['Open a trip your partner sent', openFile],
-    !Phone.web && [TL ? 'Import a newer Google Maps Timeline' : 'Import Google Maps Timeline', () => ask('Google Maps Timeline', 'If Google Maps recorded where you went, it can place photos that have no location. On your phone, open Settings, Location, Location services, Timeline, then Export Timeline data. Then choose that file here.', [['Choose Timeline file', () => { heard.timeline = d => { const x = typeof d === 'string' ? JSON.parse(d) : d; TL = x; const k = x.v.length + x.p.length; ask(k ? 'Timeline imported' : 'No Japan days in this file', k ? 'New trips will use it to place photos that have no location.' : 'The file was read, but it has no places in Japan.', [['OK', null, '']]); }; Phone.pickTimeline(); }, ''], ['Cancel']])],
-    ['About and credits', () => ask('About', 'Map: Natural Earth. Stations: station_database by Seo-4d696b75 (CC BY 4.0). Towns: GeoNames (CC BY 4.0). Lettering: Zen Kaku Gothic New (OFL). Video: mp4-muxer (MIT). ' + (Phone.web ? 'Your trips stay on this phone.' : 'This app has no internet access.'), [['OK', null, '']])], ['Close']].filter(Boolean));
+    !Phone.web && [TL ? 'Import a newer Google Maps Timeline' : 'Import Google Maps Timeline', () => ask('Google Maps Timeline', 'If Google Maps recorded where you went, your trips can follow your real path. It can also place photos that have no location. On your phone, open Settings, Location, Location services, Timeline, then Export Timeline data. Then choose that file here.', [['Choose Timeline file', () => { heard.timeline = d => { const x = typeof d === 'string' ? JSON.parse(d) : d; TL = x; const k = x.v.length + x.p.length; let n = 0; for (const t of D.trips) { const old = JSON.parse(JSON.stringify(t)), m = addRecorded(t, TL); if (m) { n += m; stamp(old, t, Date.now()); } } if (n) { save(); refresh(); } ask(k ? 'Timeline imported' : 'No Japan days in this file', k ? (n ? `${n} ${plural(n, 'leg')} in your trips now ${n > 1 ? 'follow' : 'follows'} your recorded path. ` : '') + 'New trips will use it for your path, and to place photos that have no location.' : 'The file was read, but it has no places in Japan.', [['OK', null, '']]); }; Phone.pickTimeline(); }, ''], ['Cancel']])],
+    ['About and credits', () => ask('About', 'Map: Natural Earth. Roads: © OpenStreetMap contributors (ODbL), found by OSRM on the FOSSGIS server. Stations and railway tracks: station_database by Seo-4d696b75 (CC BY 4.0). Towns: GeoNames (CC BY 4.0). Lettering: Zen Kaku Gothic New (OFL). Video: mp4-muxer (MIT). ' + (Phone.web ? 'Your trips stay on this phone.' : 'This app goes online only when you tap Find roads.'), [['OK', null, '']])], ['Close']].filter(Boolean));
 }
 
 // ---- start ----

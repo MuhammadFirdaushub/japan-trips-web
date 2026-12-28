@@ -94,7 +94,10 @@ function addPhotos(stops, photos, tl) {
 }
 const days = stops => [...new Set(stops.map(s => dayOf(t0(s))))];
 function span(trip) { const d = trip.stops.flatMap(s => s.photos.map(p => dayOf(p.t))).sort(); return d.length ? [d[0], d[d.length - 1]] : [trip.from, trip.to]; }
-function distance(stops) { const p = stops.filter(placed); let k = 0; for (let i = 1; i < p.length; i++) k += km(p[i - 1].la, p[i - 1].lo, p[i].la, p[i].lo); return k; }
+/** Leave out points that sit within e of the line without them. Points are [x, y]. */
+function thin(p, e) { const n = p.length; if (n < 3) return p; const keep = new Uint8Array(n), st = [[0, n - 1]]; keep[0] = keep[n - 1] = 1; while (st.length) { const [a, b] = st.pop(), [ax, ay] = p[a], dx = p[b][0] - ax, dy = p[b][1] - ay, q = dx * dx + dy * dy; let m = 0, k = 0; for (let i = a + 1; i < b; i++) { const x = p[i][0] - ax, y = p[i][1] - ay, t = q ? Math.min(1, Math.max(0, (x * dx + y * dy) / q)) : 0, h = Math.hypot(x - t * dx, y - t * dy); if (h > m) { m = h; k = i; } } if (m > e) { keep[k] = 1; st.push([a, k], [k, b]); } } return p.filter((_, i) => keep[i]); }
+function distance(stops) { if (typeof legsOf === 'function') return legsOf({ stops }).reduce((n, l) => n + (l ? l.km : 0), 0) || crow(stops); return crow(stops); }
+function crow(stops) { const p = stops.filter(placed); let k = 0; for (let i = 1; i < p.length; i++) k += km(p[i - 1].la, p[i - 1].lo, p[i].la, p[i].lo); return k; }
 
 // ---- the journey: everything on screen as a function of time ----
 const ease = k => k * k * (3 - 2 * k), clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -115,7 +118,9 @@ class Journey {
     this.zoom = this.pos.map((_, j) => { const near = [this.len[j - 1], this.len[j]].filter(d => d > 1).map(d => d / (w * .5)); return Math.min(this.over.u, Math.max(.35, Math.min(this.over.u * .55, ...near))); });
     // stops at the same spot (or with no place) share one zoom, so nothing lurches between them
     for (const dir of [1, -1]) for (let i = dir > 0 ? 0 : this.len.length - 1; this.len[i] !== undefined; i += dir) if (this.len[i] <= 1) this.zoom[i] = this.zoom[i + 1] = Math.min(this.zoom[i], this.zoom[i + 1]);
-    this.arcs = this.pos.slice(1).map((b, j) => { const a = this.pos[j], m = [(a[0] + b[0]) / 2 + (b[1] - a[1]) * .16, (a[1] + b[1]) / 2 - (b[0] - a[0]) * .16]; return Array.from({ length: 41 }, (_, i) => { const k = i / 40; return [(1 - k) ** 2 * a[0] + 2 * k * (1 - k) * m[0] + k * k * b[0], (1 - k) ** 2 * a[1] + 2 * k * (1 - k) * m[1] + k * k * b[1]]; }); });
+    const legs = typeof legsOf === 'function' ? legsOf(trip) : []; this.legs = legs;
+    this.arcs = this.pos.slice(1).map((b, j) => { const l = legs[j + 1], a = this.pos[j]; if (l && l.pts) { const p = l.pts.map(q => [X(q[1]), Y(q[0])]); p[0] = a; p[p.length - 1] = b; return thin(p, Math.min(this.zoom[j], this.zoom[j + 1]) * .5); } const m = [(a[0] + b[0]) / 2 + (b[1] - a[1]) * .16, (a[1] + b[1]) / 2 - (b[0] - a[0]) * .16]; return Array.from({ length: 41 }, (_, i) => { const k = i / 40; return [(1 - k) ** 2 * a[0] + 2 * k * (1 - k) * m[0] + k * k * b[0], (1 - k) ** 2 * a[1] + 2 * k * (1 - k) * m[1] + k * k * b[1]]; }); });
+    this.sofar = this.arcs.map(p => { let n = 0; return p.map((q, i) => i ? n += Math.hypot(q[0] - p[i - 1][0], q[1] - p[i - 1][1]) : 0); });
     const slow = (a, b) => 1100 + 450 * Math.max(0, Math.abs(Math.log(a / b)) - 1); // big zooms take longer
     this.zin = slow(this.over.u, this.zoom[0]); this.zout = slow(this.over.u, this.zoom[s.length - 1]);
     this.segs = [{ k: 'intro', j: 0, d: 1500 + this.zin }];
@@ -123,6 +128,10 @@ class Journey {
     this.segs.push({ k: 'end', j: s.length - 1, d: 2700 + this.zout });
     let t = 0; this.segs.forEach(g => { g.t = t; t += g.d; }); this.total = t;
   }
+  /** The point a share k along leg j, and the piece of line it is on. */
+  along(j, k) { const P = this.arcs[j], S = this.sofar[j], n = P.length - 1, want = clamp(k) * S[n]; let a = 0, b = n - 1; while (a < b) { const m = a + b + 1 >> 1; S[m] <= want ? a = m : b = m - 1; } const q = S[a + 1] > S[a] ? (want - S[a]) / (S[a + 1] - S[a]) : 1; return [mix(P[a][0], P[a + 1][0], q), mix(P[a][1], P[a + 1][1], q), a]; }
+  /** The camera takes bends gently: it looks at the middle of the stretch around the traveller. */
+  gaze(j, k) { const r = Math.min(.09, k, 1 - k); let x = 0, y = 0; for (let i = -4; i <= 4; i++) { const p = this.along(j, k + r * i / 4); x += p[0]; y += p[1]; } return [x / 9, y / 9]; }
   startOf(j) { return j <= 0 ? this.segs[1].t : j >= this.pos.length ? this.segs[this.segs.length - 1].t : this.segs.find(g => g.k === 'stop' && g.j === j).t; }
   at(t) {
     t = clamp(t, 0, this.total); let g = this.segs[0]; for (const q of this.segs) if (q.t <= t) g = q;
@@ -135,9 +144,9 @@ class Journey {
       o.card = clamp(e / 380) * clamp((g.d - e) / 220); const n = this.trip.stops[g.j].photos.length, per = (g.d - 300) / Math.max(1, n);
       o.pic = Math.min(n - 1, Math.floor(Math.max(0, e - 150) / per)); o.fade = clamp((Math.max(0, e - 150) - o.pic * per) / 450); o.along = clamp((Math.max(0, e - 150) - o.pic * per) / per);
     } else if (g.k === 'leg') {
-      const k = ease(clamp(e / (g.d - 80))), P = this.arcs[g.j], f = k * 40, i = Math.min(39, Math.floor(f)), q = f - i, a = this.zoom[g.j], z = this.zoom[g.j + 1];
-      o.pos = [mix(P[i][0], P[i + 1][0], q), mix(P[i][1], P[i + 1][1], q)]; o.i = i; o.moving = this.len[g.j] > 1;
-      const bump = Math.sin(Math.PI * k), out = Math.max(1, this.len[g.j] / (this.w * .6) / Math.sqrt(a * z)); o.v = look(o.pos, a * (z / a) ** k * out ** bump, .25 + .2 * bump * (o.moving ? 1 : 0));
+      const k = ease(clamp(e / (g.d - 80))), p = this.along(g.j, k), a = this.zoom[g.j], z = this.zoom[g.j + 1];
+      o.pos = [p[0], p[1]]; o.i = p[2]; o.moving = this.len[g.j] > 1;
+      const bump = Math.sin(Math.PI * k), out = Math.max(1, this.len[g.j] / (this.w * .6) / Math.sqrt(a * z)); o.v = look(this.gaze(g.j, k), a * (z / a) ** k * out ** bump, .25 + .2 * bump * (o.moving ? 1 : 0));
       o.label = o.moving ? clamp((e - 150) / 250) * clamp((g.d - e) / 250) : 0;
     } else { const j = g.j; o.pos = this.pos[j]; o.v = between(look(o.pos, this.zoom[j], .25), ov, ease(clamp(e / this.zout))); o.stats = clamp((e - 500) / 400); }
     return o;
@@ -153,4 +162,4 @@ function spread(pts, gap) {
   }
   return s;
 }
-if (typeof module !== 'undefined') module.exports = { X, Y, uid, span, t0, km, dayOf, dayStart, niceRange, niceDay, search, nameFor, prefOf, timelineAt, toStops, addPhotos, settle, tidy, join, Journey, spread, distance, placed, inJapan, PREF };
+if (typeof module !== 'undefined') module.exports = { X, Y, uid, span, t0, thin, clamp, km, dayOf, dayStart, niceRange, niceDay, search, nameFor, prefOf, timelineAt, toStops, addPhotos, settle, tidy, join, Journey, spread, distance, placed, inJapan, PREF };

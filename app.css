@@ -44,3 +44,4 @@ label{display:block;font-weight:700;margin-bottom:16px}label input,label select,
 .find{padding:10px 14px;border-bottom:1px solid var(--line)}.find input{width:100%;min-height:48px;border:1.5px solid #8b8f90;border-radius:24px;padding:0 18px;background:#fff}
 .toast{position:absolute;left:20px;right:20px;top:70px;pointer-events:none;box-shadow:0 4px 16px #16181a44;background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;z-index:30;text-align:center}
 .sync{margin:-2px 0 0;text-align:center;font-size:14px}
+.leg{font-size:14px;color:var(--td);font-weight:700;margin-bottom:2px}.leg:empty,.roads:empty{display:none}.roads{display:grid;gap:10px}.sync a{color:inherit}.sheet .btn{line-height:1.3;padding-top:10px;padding-bottom:10px;height:auto}
